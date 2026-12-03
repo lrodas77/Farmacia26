@@ -17,6 +17,7 @@ import sys
 import flet as ft
 
 from app_state import AppState
+from config import DB_NAME, DB_SERVER
 from database import Database
 from ui import BACKGROUND, PRIMARY
 import compras
@@ -55,6 +56,15 @@ def main(page: ft.Page) -> None:
     # Estado y módulos
     # ------------------------------------------------------------------
     app = AppState(page, Database())
+
+    # Diagnóstico de despliegue: deja constancia en los logs de Render de que
+    # el contenedor alcanza la base configurada (nunca imprime la clave).
+    try:
+        app.db.probe()
+        print(f"[farmacia26] Conexión a SQL Server OK: {DB_SERVER}/{DB_NAME}", flush=True)
+    except Exception as exc:  # noqa: BLE001 - solo se registra para diagnóstico
+        print(f"[farmacia26] ERROR de conexión a SQL Server: {exc}", flush=True)
+
     app.shell_builder = construir_shell
     app.builders = {
         "dashboard": dashboard.construir_vista,
