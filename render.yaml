@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: farmacia26
+    runtime: docker
+    plan: free
+    region: oregon
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /
+    autoDeploy: true
+    envVars:
+      - key: FARMACIA_DB_SERVER
+        value: farmacia26.mssql.somee.com
+      - key: FARMACIA_DB_NAME
+        value: farmacia26
+      - key: FARMACIA_DB_USER
+        sync: false
+      - key: FARMACIA_DB_PASSWORD
+        sync: false
+      - key: FARMACIA_DB_DRIVER
+        value: ODBC Driver 18 for SQL Server
+      - key: FARMACIA_DB_ENCRYPT
+        value: "yes"
+      - key: FARMACIA_DB_TRUST_CERT
+        value: "yes"
+      - key: FARMACIA_DB_TIMEOUT
+        value: "30"

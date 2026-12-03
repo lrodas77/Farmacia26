@@ -1,0 +1,16 @@
+﻿CODIGO,NOMBRE,STOCK,PRECIOU,COMPOSICION,IDLINEA
+MAS-001,Omeprazol 20 mg,62,88.74,Omeprazol,4
+MAS-002,Prednisona 5 mg,51,71.22,Prednisona,1
+MAS-003,Dexamethasona 4 mg,170,84.47,Dexamethasona,2
+MAS-004,Ibuprofeno 400 mg,36,13.81,Ibuprofeno,4
+MAS-005,Losartán 50 mg,99,34.34,Losartán,1
+MAS-006,Salbutamol 100 mcg,7,87.15,Salbutamol,3
+MAS-007,Furosemida 40 mg,139,49.41,Furosemida,1
+MAS-008,Dipirona 1 g,164,3.17,Dipirona sódica,3
+MAS-009,Paracetamol 500 mg,81,76.89,Paracetamol,4
+MAS-010,Enalapril 10 mg,110,76.56,Enalapril,2
+MAS-011,Clorfenamina 4 mg,14,79.49,"Clorfenamina, paracetamol",3
+MAS-012,Azitromicina 500 mg,50,84.63,Azitromicina,4
+MAS-013,Amoxicilina 500 mg,109,55.56,Amoxicilina,2
+MAS-014,Metformina 850 mg,15,11.19,Metformina,2
+MAS-015,Cetirizina 10 mg,139,50.45,Cetirizina,1

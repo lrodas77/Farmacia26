@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+*.bak
+*.log
+
+# Copias y material que no forman parte de la aplicación desplegada.
+AppFarmacia26 - copia/
+DOCUMENTO/
