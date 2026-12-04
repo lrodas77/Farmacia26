@@ -701,8 +701,8 @@ FARMACIA_DB_TIMEOUT=30</code></pre>
 
   <h2>7.3 Compresión gzip/brotli</h2>
   <p>Flet ya comprime los archivos estáticos. Se verificó que <code>main.dart.js</code> viaja con
-  <code>Content-Encoding: gzip</code> y baja de 12.08 MB a <b>3.03 MB</b>. El CDN de Render añade
-  brotli cuando el navegador lo admite.</p>
+  <code>Content-Encoding: gzip</code> y baja de 12.08 MB a <b>3.03 MB</b>. El CDN que utiliza Render
+  puede entregar brotli cuando el navegador lo admite, lo que reduce aún más el tamaño.</p>
 
   <h2>7.4 Importación diferida de pandas</h2>
   <p><code>pandas</code> tarda cerca de un segundo en importarse y solo se necesita al abrir la
