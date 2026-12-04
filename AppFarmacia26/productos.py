@@ -43,20 +43,23 @@ def construir_vista(app: AppState) -> ft.Control:
 
     tabla_productos = ft.Container()
 
-    def cargar_lineas() -> dict[str, str]:
+    def cargar_lineas(
+        filas: list[dict[str, Any]] | None = None,
+    ) -> dict[str, str]:
         try:
-            filas = db.fetchall("SELECT idlinea, nombre FROM dbo.linea ORDER BY nombre")
+            if filas is None:
+                filas = db.fetchall("SELECT idlinea, nombre FROM dbo.linea ORDER BY nombre")
             return {str(f["idlinea"]): f["nombre"] for f in filas}
         except Exception:
             return {}
 
-    def refrescar_lineas() -> None:
-        opciones = cargar_lineas()
+    def refrescar_lineas(filas: list[dict[str, Any]] | None = None) -> None:
+        opciones = cargar_lineas(filas)
         linea.options = [ft.DropdownOption(key=k, text=v) for k, v in opciones.items()]
 
-    def listar(texto: str = "") -> list[dict[str, Any]]:
+    def consulta_productos(texto: str = "") -> tuple[str, tuple[str, str]]:
         patron = db.like(texto)
-        return db.fetchall(
+        return (
             "SELECT p.idproducto, p.codigo, p.nombre, p.stock, p.precioU, "
             "p.composicion, ISNULL(l.nombre, '') AS linea, p.idlinea "
             "FROM dbo.producto p LEFT JOIN dbo.linea l ON l.idlinea = p.idlinea "
@@ -65,9 +68,16 @@ def construir_vista(app: AppState) -> ft.Control:
             (patron, patron),
         )
 
-    def refrescar_tabla(texto: str = "") -> None:
+    def listar(texto: str = "") -> list[dict[str, Any]]:
+        sql, params = consulta_productos(texto)
+        return db.fetchall(sql, params)
+
+    def refrescar_tabla(
+        texto: str = "", filas: list[dict[str, Any]] | None = None
+    ) -> None:
         try:
-            filas = listar(texto)
+            if filas is None:
+                filas = listar(texto)
         except Exception as exc:
             snack(app.page, f"No se pudo listar productos: {exc}", error=True)
             return
@@ -333,8 +343,20 @@ def construir_vista(app: AppState) -> ft.Control:
         spacing=10,
     )
 
-    refrescar_lineas()
-    refrescar_tabla()
+    # Líneas y listado se piden en un solo viaje a la base.
+    sql_productos, params_productos = consulta_productos()
+    try:
+        filas_lineas, filas_productos = db.fetch_many(
+            [
+                ("SELECT idlinea, nombre FROM dbo.linea ORDER BY nombre", ()),
+                (sql_productos, params_productos),
+            ]
+        )
+    except Exception as exc:  # noqa: BLE001 - la vista debe abrir igual
+        snack(app.page, f"No se pudo cargar productos: {exc}", error=True)
+        filas_lineas, filas_productos = [], []
+    refrescar_lineas(filas_lineas)
+    refrescar_tabla(filas=filas_productos)
 
     return ft.Column(
         [

@@ -11,6 +11,7 @@ De esta forma el mismo código funciona si más adelante se añaden SPs de baja.
 
 from __future__ import annotations
 
+import datetime
 import decimal
 from contextlib import contextmanager
 from typing import Any, Iterable, Mapping, Sequence
@@ -31,6 +32,71 @@ def _limpiar(valor: Any) -> Any:
     return valor
 
 
+def _literal(valor: Any) -> str:
+    """Convierte un valor de Python en un literal T-SQL seguro."""
+    if valor is None:
+        return "NULL"
+    if isinstance(valor, bool):
+        return "1" if valor else "0"
+    if isinstance(valor, (int, float, decimal.Decimal)):
+        return str(valor)
+    if isinstance(valor, datetime.datetime):
+        return f"'{valor.isoformat(sep=' ', timespec='seconds')}'"
+    if isinstance(valor, datetime.date):
+        return f"'{valor.isoformat()}'"
+    texto = str(valor)
+    if "\x00" in texto:
+        raise DatabaseError("El valor contiene un carácter no permitido.")
+    # Se duplica la comilla simple; nada más puede cerrar la cadena.
+    return "N'" + texto.replace("'", "''") + "'"
+
+
+def _interpolar(sql: str, params: Sequence[Any]) -> str:
+    """Sustituye los marcadores ``?`` por literales T-SQL.
+
+    pyodbc prepara las sentencias con parámetros mediante ``sp_prepexec``, lo
+    que añade una ida y vuelta (~140 ms). Enviar la sentencia ya armada deja
+    cada consulta en un solo viaje. Los valores se escapan en ``_literal``.
+    """
+    if not params:
+        return sql
+
+    valores = iter(params)
+    partes: list[str] = []
+    i = 0
+    largo = len(sql)
+    while i < largo:
+        caracter = sql[i]
+        if caracter == "'":
+            fin = i + 1
+            while fin < largo:
+                if sql[fin] == "'":
+                    if fin + 1 < largo and sql[fin + 1] == "'":
+                        fin += 2
+                        continue
+                    break
+                fin += 1
+            partes.append(sql[i : fin + 1])
+            i = fin + 1
+            continue
+        if caracter == "[":
+            fin = sql.find("]", i)
+            if fin != -1:
+                partes.append(sql[i : fin + 1])
+                i = fin + 1
+                continue
+        if caracter == "?":
+            try:
+                partes.append(_literal(next(valores)))
+            except StopIteration:
+                partes.append(caracter)
+            i += 1
+            continue
+        partes.append(caracter)
+        i += 1
+    return "".join(partes)
+
+
 class Database:
     """Pequeño wrapper sin estado sobre pyodbc (una conexión por operación)."""
 
@@ -40,22 +106,34 @@ class Database:
     # ------------------------------------------------------------------
     # Infraestructura
     # ------------------------------------------------------------------
-    def connect(self) -> pyodbc.Connection:
+    def connect(self, autocommit: bool = False) -> pyodbc.Connection:
         try:
-            return pyodbc.connect(self.conn_str, timeout=DB_TIMEOUT, autocommit=False)
+            return pyodbc.connect(
+                self.conn_str, timeout=DB_TIMEOUT, autocommit=autocommit
+            )
         except pyodbc.Error as exc:
             raise DatabaseError(f"No se pudo conectar a SQL Server: {exc}") from exc
 
     @contextmanager
-    def cursor(self, commit: bool = False):
-        conn = self.connect()
+    def cursor(self, commit: bool = False, autocommit: bool | None = None):
+        """Abre un cursor y lo cierra limpiamente.
+
+        Las lecturas usan ``autocommit=True``: si se abren en modo transacción
+        y se cierran sin confirmar, SQL Server ejecuta un ROLLBACK que en somee
+        cuesta ~280 ms **por consulta**. Con autocommit cada lectura baja de
+        ~550 ms a ~140 ms. Las escrituras sí usan transacción y ``commit()``.
+        """
+        if autocommit is None:
+            autocommit = not commit
+        conn = self.connect(autocommit=autocommit)
         cur = conn.cursor()
         try:
             yield cur
             if commit:
                 conn.commit()
         except pyodbc.Error as exc:
-            conn.rollback()
+            if not autocommit:
+                conn.rollback()
             raise DatabaseError(_mensaje_error(exc)) from exc
         finally:
             cur.close()
@@ -81,12 +159,39 @@ class Database:
     # ------------------------------------------------------------------
     def fetchall(self, sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
         with self.cursor() as cur:
-            cur.execute(sql, tuple(params))
+            cur.execute(_interpolar(sql, params))
             return self._filas(cur)
 
     def fetchone(self, sql: str, params: Sequence[Any] = ()) -> dict[str, Any] | None:
         filas = self.fetchall(sql, params)
         return filas[0] if filas else None
+
+    def fetch_many(
+        self, consultas: Sequence[tuple[str, Sequence[Any]]]
+    ) -> list[list[dict[str, Any]]]:
+        """Ejecuta varias consultas en **un solo viaje** al servidor.
+
+        SQL Server devuelve un result set por cada SELECT separado por ``;``.
+        Cada consulta cuesta una ida y vuelta de red (~140 ms desde Bolivia),
+        así que agruparlas reduce el tiempo de un panel de 11 consultas de
+        ~1,5 s a ~0,15 s.
+
+        Devuelve una lista con las filas de cada consulta, en el mismo orden.
+        """
+        if not consultas:
+            return []
+        sql = _interpolar(
+            "; ".join(texto for texto, _ in consultas),
+            [valor for _, valores in consultas for valor in valores],
+        )
+        with self.cursor() as cur:
+            cur.execute(sql)
+            resultados: list[list[dict[str, Any]]] = []
+            while True:
+                resultados.append(self._filas(cur))
+                if not cur.nextset():
+                    break
+            return resultados
 
     def scalar(self, sql: str, params: Sequence[Any] = ()) -> Any:
         fila = self.fetchone(sql, params)
@@ -96,7 +201,7 @@ class Database:
 
     def execute(self, sql: str, params: Sequence[Any] = ()) -> int:
         with self.cursor(commit=True) as cur:
-            cur.execute(sql, tuple(params))
+            cur.execute(_interpolar(sql, params))
             return cur.rowcount
 
     # ------------------------------------------------------------------
@@ -125,7 +230,7 @@ class Database:
             + "; SELECT CAST(@@IDENTITY AS int) AS NewId;"
         )
         with self.cursor(commit=True) as cur:
-            cur.execute(sql, tuple(params))
+            cur.execute(_interpolar(sql, params))
             fila = cur.fetchone()
             return int(fila[0]) if fila and fila[0] is not None else None
 
@@ -137,8 +242,8 @@ class Database:
         """
         with self.cursor(commit=True) as cur:
             cur.execute(
-                "EXEC dbo.sp_CargarProductosMasivos @ProductosJson = ?",
-                (productos_json,),
+                "EXEC dbo.sp_CargarProductosMasivos @ProductosJson = "
+                + _literal(productos_json)
             )
             fila = cur.fetchone()
             if not fila or fila[0] is None:

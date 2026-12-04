@@ -2,6 +2,7 @@
 .gitignore
 **/__pycache__
 **/*.py[cod]
+**/_estaticos_gz
 **/.venv
 **/venv
 **/.env

@@ -68,10 +68,38 @@ class AppState:
         self.modulo_actual = modulo
         self.refrescar()
 
+    def _vista_cargando(self, modulo: str) -> ft.Control:
+        """Placeholder inmediato mientras se consultan los datos del módulo."""
+        return ft.Container(
+            content=ft.Column(
+                [
+                    ft.ProgressRing(width=34, height=34, stroke_width=3),
+                    ft.Text(
+                        f"Cargando {modulo}…",
+                        size=13,
+                        color=ft.Colors.BLUE_GREY_600,
+                    ),
+                ],
+                alignment=ft.MainAxisAlignment.CENTER,
+                horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                spacing=14,
+            ),
+            alignment=ft.Alignment.CENTER,
+            expand=True,
+        )
+
     def refrescar(self) -> None:
         builder = self.builders.get(self.modulo_actual)
         if builder is None:
             return
+        # Se pinta primero un indicador y se envía al navegador; las consultas
+        # a somee y el armado de la vista ocurren después. El usuario ve la
+        # pantalla de carga de inmediato en lugar de una interfaz congelada.
+        self.contenido.content = self._vista_cargando(self.modulo_actual)
+        try:
+            self.page.update()
+        except Exception:
+            pass
         try:
             self.contenido.content = builder(self)
         except Exception as exc:

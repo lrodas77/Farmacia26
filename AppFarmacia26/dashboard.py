@@ -21,37 +21,80 @@ from ui import (
 
 
 def construir_vista(app: AppState) -> ft.Control:
-    def numero(sql: str, params: tuple = ()) -> Any:
-        try:
-            return app.db.scalar(sql, params) or 0
-        except Exception:
+    # Las 11 consultas del panel se envían en un único lote. Antes cada una
+    # abría su propia ida y vuelta a somee (~140 ms) y el panel tardaba ~1,5 s
+    # solo en red; ahora se resuelve en un viaje.
+    consultas = [
+        (
+            "SELECT ISNULL(SUM(importe),0) AS total FROM dbo.venta "
+            "WHERE fechav = CAST(GETDATE() AS date) AND estado = 'A'",
+            (),
+        ),
+        (
+            "SELECT ISNULL(SUM(importe),0) AS total FROM dbo.compra "
+            "WHERE fechac = CAST(GETDATE() AS date) AND estado = 'A'",
+            (),
+        ),
+        ("SELECT COUNT(*) AS total FROM dbo.venta WHERE estado = 'R'", ()),
+        ("SELECT COUNT(*) AS total FROM dbo.compra WHERE estado = 'R'", ()),
+        ("SELECT COUNT(*) AS total FROM dbo.producto", ()),
+        (
+            "SELECT COUNT(*) AS total FROM dbo.producto "
+            f"WHERE stock BETWEEN 0 AND {int(STOCK_MINIMO)}",
+            (),
+        ),
+        (
+            "SELECT COUNT(*) AS total FROM dbo.lote WHERE stock >= 1 "
+            "AND fechav BETWEEN CAST(GETDATE() AS date) "
+            f"AND DATEADD(day, {int(DIAS_VENCIMIENTO)}, CAST(GETDATE() AS date))",
+            (),
+        ),
+        (
+            "SELECT TOP 5 v.idventa, v.fechav, u.nombre AS usuario, v.importe, v.estado "
+            "FROM dbo.venta v INNER JOIN dbo.usuario u ON u.idusu = v.idusu "
+            "ORDER BY v.idventa DESC",
+            (),
+        ),
+        (
+            "SELECT TOP 5 c.idcompra, c.fechac, u.nombre AS usuario, c.importe, c.estado "
+            "FROM dbo.compra c INNER JOIN dbo.usuario u ON u.idusu = c.idusu "
+            "ORDER BY c.idcompra DESC",
+            (),
+        ),
+        (
+            "SELECT TOP 8 codigo, nombre, stock FROM dbo.producto "
+            f"WHERE stock BETWEEN 0 AND {int(STOCK_MINIMO)} ORDER BY stock ASC, nombre",
+            (),
+        ),
+        (
+            "SELECT TOP 8 l.idlote, p.nombre, l.fechav, l.stock "
+            "FROM dbo.lote l INNER JOIN dbo.producto p ON p.idproducto = l.idproducto "
+            "WHERE l.stock >= 1 AND l.fechav BETWEEN CAST(GETDATE() AS date) "
+            f"AND DATEADD(day, {int(DIAS_VENCIMIENTO)}, CAST(GETDATE() AS date)) "
+            "ORDER BY l.fechav",
+            (),
+        ),
+    ]
+
+    try:
+        resultados = app.db.fetch_many(consultas)
+    except Exception as exc:  # noqa: BLE001 - el panel no debe romperse
+        print(f"[farmacia26] No se pudo cargar el panel: {exc}", flush=True)
+        resultados = [[] for _ in consultas]
+
+    def numero(indice: int) -> Any:
+        filas = resultados[indice]
+        if not filas:
             return 0
+        return next(iter(filas[0].values())) or 0
 
-    def filas(sql: str, params: tuple = ()) -> list[dict]:
-        try:
-            return app.db.fetchall(sql, params)
-        except Exception:
-            return []
-
-    ventas_hoy = numero(
-        "SELECT ISNULL(SUM(importe),0) FROM dbo.venta "
-        "WHERE fechav = CAST(GETDATE() AS date) AND estado = 'A'"
-    )
-    compras_hoy = numero(
-        "SELECT ISNULL(SUM(importe),0) FROM dbo.compra "
-        "WHERE fechac = CAST(GETDATE() AS date) AND estado = 'A'"
-    )
-    ventas_revision = numero("SELECT COUNT(*) FROM dbo.venta WHERE estado = 'R'")
-    compras_revision = numero("SELECT COUNT(*) FROM dbo.compra WHERE estado = 'R'")
-    productos = numero("SELECT COUNT(*) FROM dbo.producto")
-    stock_bajo = numero(
-        "SELECT COUNT(*) FROM dbo.producto WHERE stock BETWEEN 0 AND ?", (STOCK_MINIMO,)
-    )
-    lotes_vencer = numero(
-        "SELECT COUNT(*) FROM dbo.lote WHERE stock >= 1 "
-        "AND fechav BETWEEN CAST(GETDATE() AS date) AND DATEADD(day, ?, CAST(GETDATE() AS date))",
-        (DIAS_VENCIMIENTO,),
-    )
+    ventas_hoy = numero(0)
+    compras_hoy = numero(1)
+    ventas_revision = numero(2)
+    compras_revision = numero(3)
+    productos = numero(4)
+    stock_bajo = numero(5)
+    lotes_vencer = numero(6)
 
     tarjetas = ft.Row(
         [
@@ -68,16 +111,8 @@ def construir_vista(app: AppState) -> ft.Control:
         run_spacing=12,
     )
 
-    ventas = filas(
-        "SELECT TOP 5 v.idventa, v.fechav, u.nombre AS usuario, v.importe, v.estado "
-        "FROM dbo.venta v INNER JOIN dbo.usuario u ON u.idusu = v.idusu "
-        "ORDER BY v.idventa DESC"
-    )
-    compras = filas(
-        "SELECT TOP 5 c.idcompra, c.fechac, u.nombre AS usuario, c.importe, c.estado "
-        "FROM dbo.compra c INNER JOIN dbo.usuario u ON u.idusu = c.idusu "
-        "ORDER BY c.idcompra DESC"
-    )
+    ventas = resultados[7]
+    compras = resultados[8]
     tabla_ventas = tabla(
         ["N°", "Fecha", "Usuario", "Importe", "Estado"],
         [
@@ -93,16 +128,8 @@ def construir_vista(app: AppState) -> ft.Control:
         ],
     )
 
-    bajos = filas(
-        "SELECT TOP 8 codigo, nombre, stock FROM dbo.producto "
-        "WHERE stock BETWEEN 0 AND ? ORDER BY stock ASC, nombre", (STOCK_MINIMO,)
-    )
-    vencimientos = filas(
-        "SELECT TOP 8 l.idlote, p.nombre, l.fechav, l.stock "
-        "FROM dbo.lote l INNER JOIN dbo.producto p ON p.idproducto = l.idproducto "
-        "WHERE l.stock >= 1 AND l.fechav BETWEEN CAST(GETDATE() AS date) "
-        "AND DATEADD(day, ?, CAST(GETDATE() AS date)) ORDER BY l.fechav", (DIAS_VENCIMIENTO,)
-    )
+    bajos = resultados[9]
+    vencimientos = resultados[10]
     tabla_stock = tabla(
         ["Código", "Producto", "Stock"],
         [[f["codigo"], f["nombre"], f["stock"]] for f in bajos],

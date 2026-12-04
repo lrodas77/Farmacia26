@@ -29,6 +29,10 @@ COPY AppFarmacia26/ ./
 # Bytecode precompilado: reduce el tiempo de importación en el arranque.
 RUN python -m compileall -q ./
 
+# Copias .gz listas para servir: evita comprimir 9 MB de WebAssembly con el
+# CPU del plan free en la primera visita después de cada despliegue.
+RUN python precomprimir_estaticos.py
+
 EXPOSE 10000
 
 CMD ["python", "main.py"]

@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
+from pathlib import Path
 
 import flet as ft
 
@@ -39,6 +41,33 @@ MODULOS = [
 ]
 
 
+_BD_CALIENTE = threading.Event()
+_BD_LOCK = threading.Lock()
+
+
+def _calentar_base(db: Database) -> None:
+    """Abre una conexión en segundo plano para dejar listo el pool de pyodbc.
+
+    La primera conexión a somee tarda ~2 s (TLS + autenticación). Antes se
+    hacía de forma síncrona al crear cada sesión, retrasando el login. Ahora
+    ocurre en un hilo aparte y el formulario aparece de inmediato.
+    """
+    if _BD_CALIENTE.is_set():
+        return
+    with _BD_LOCK:
+        if _BD_CALIENTE.is_set():
+            return
+        try:
+            db.probe()
+            _BD_CALIENTE.set()
+            print(
+                f"[farmacia26] Conexión a SQL Server OK: {DB_SERVER}/{DB_NAME}",
+                flush=True,
+            )
+        except Exception as exc:  # noqa: BLE001 - solo se registra
+            print(f"[farmacia26] ERROR de conexión a SQL Server: {exc}", flush=True)
+
+
 def main(page: ft.Page) -> None:
     # ------------------------------------------------------------------
     # Configuración de la ventana / tema
@@ -57,13 +86,8 @@ def main(page: ft.Page) -> None:
     # ------------------------------------------------------------------
     app = AppState(page, Database())
 
-    # Diagnóstico de despliegue: deja constancia en los logs de Render de que
-    # el contenedor alcanza la base configurada (nunca imprime la clave).
-    try:
-        app.db.probe()
-        print(f"[farmacia26] Conexión a SQL Server OK: {DB_SERVER}/{DB_NAME}", flush=True)
-    except Exception as exc:  # noqa: BLE001 - solo se registra para diagnóstico
-        print(f"[farmacia26] ERROR de conexión a SQL Server: {exc}", flush=True)
+    # Diagnóstico de despliegue sin bloquear el login (nunca imprime la clave).
+    threading.Thread(target=_calentar_base, args=(app.db,), daemon=True).start()
 
     app.shell_builder = construir_shell
     app.builders = {
@@ -92,6 +116,16 @@ _ESTATICOS_EXT = (
 )
 _ESTATICOS_DIR = ("/canvaskit/", "/assets/", "/icons/")
 
+_TIPO_ESTATICO = {
+    ".js": "text/javascript; charset=utf-8",
+    ".mjs": "text/javascript; charset=utf-8",
+    ".wasm": "application/wasm",
+    ".json": "application/json",
+    ".css": "text/css; charset=utf-8",
+    ".otf": "font/otf",
+    ".ttf": "font/ttf",
+}
+
 
 def _es_estatico(ruta: str) -> bool:
     return ruta.startswith(_ESTATICOS_DIR) or ruta.endswith(_ESTATICOS_EXT)
@@ -100,9 +134,59 @@ def _es_estatico(ruta: str) -> bool:
 def _servir_web(puerto: int) -> None:
     """Sirve la app con uvicorn y añade caché a los recursos estáticos."""
     import uvicorn
-    from starlette.datastructures import MutableHeaders
+    from starlette.datastructures import Headers, MutableHeaders
+    from starlette.responses import FileResponse, Response
 
     asgi = ft.run(main, export_asgi_app=True)
+    base_gz = Path(__file__).with_name("_estaticos_gz").resolve()
+
+    class EstaticosGzip:
+        """Entrega los .gz generados en el build, sin comprimir en caliente."""
+
+        def __init__(self, app) -> None:
+            self.app = app
+
+        async def __call__(self, scope, receive, send) -> None:
+            if (
+                scope["type"] == "http"
+                and scope["method"] in ("GET", "HEAD")
+                and base_gz.is_dir()
+            ):
+                ruta = scope.get("path", "").lstrip("/")
+                if ruta:
+                    destino = (base_gz / (ruta + ".gz")).resolve()
+                    try:
+                        destino.relative_to(base_gz)
+                    except ValueError:
+                        destino = None
+                    if destino is not None and destino.is_file():
+                        peticion = Headers(scope=scope)
+                        if "gzip" in peticion.get("accept-encoding", "").lower():
+                            stat = destino.stat()
+                            etag = f'W/"{stat.st_mtime_ns:x}-{stat.st_size:x}"'
+                            cabeceras = {
+                                "content-encoding": "gzip",
+                                "content-type": _TIPO_ESTATICO.get(
+                                    Path(ruta).suffix.lower(),
+                                    "application/octet-stream",
+                                ),
+                                "cache-control": (
+                                    "public, max-age=3600, "
+                                    "stale-while-revalidate=86400"
+                                ),
+                                "vary": "Accept-Encoding",
+                                "etag": etag,
+                            }
+                            if etag in peticion.get("if-none-match", ""):
+                                await Response(
+                                    status_code=304, headers=cabeceras
+                                )(scope, receive, send)
+                            else:
+                                await FileResponse(
+                                    destino, headers=cabeceras
+                                )(scope, receive, send)
+                            return
+            await self.app(scope, receive, send)
 
     class CacheEstaticos:
         """Middleware ASGI mínimo: no bufferiza archivos grandes."""
@@ -133,6 +217,7 @@ def _servir_web(puerto: int) -> None:
             await self.app(scope, receive, enviar)
 
     asgi.add_middleware(CacheEstaticos)
+    asgi.add_middleware(EstaticosGzip)
     uvicorn.run(
         asgi,
         host="0.0.0.0",

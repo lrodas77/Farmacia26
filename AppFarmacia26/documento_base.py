@@ -91,15 +91,18 @@ def construir_vista(app: AppState, cfg: Config) -> ft.Control:
     # ------------------------------------------------------------------
     # Usuarios y productos
     # ------------------------------------------------------------------
-    def cargar_usuarios() -> dict[str, str]:
+    def cargar_usuarios(
+        filas: list[dict[str, Any]] | None = None,
+    ) -> dict[str, str]:
         try:
-            filas = db.fetchall("SELECT idusu, nombre FROM dbo.usuario ORDER BY nombre")
+            if filas is None:
+                filas = db.fetchall("SELECT idusu, nombre FROM dbo.usuario ORDER BY nombre")
             return {f["idusu"]: f"{f['idusu']} · {f['nombre']}" for f in filas}
         except Exception:
             return {}
 
-    def refrescar_usuarios() -> None:
-        opciones = cargar_usuarios()
+    def refrescar_usuarios(filas: list[dict[str, Any]] | None = None) -> None:
+        opciones = cargar_usuarios(filas)
         usuario.options = [ft.DropdownOption(key=k, text=v) for k, v in opciones.items()]
         if app.usuario and app.usuario.get("idusu") in opciones:
             usuario.value = app.usuario["idusu"]
@@ -112,17 +115,24 @@ def construir_vista(app: AppState, cfg: Config) -> ft.Control:
         preciou.value = str(fila["preciou"]) if fila else ""
         app.page.update()
 
-    def buscar_productos(_: Any = None) -> None:
+    def consulta_productos() -> tuple[str, tuple[str, str]]:
         patron = db.like(buscar_prod.value or "")
-        try:
-            filas = db.fetchall(
-                "SELECT idproducto, codigo, nombre, precioU AS preciou FROM dbo.producto "
-                "WHERE codigo LIKE ? OR nombre LIKE ? ORDER BY nombre",
-                (patron, patron),
-            )
-        except DatabaseError as exc:
-            snack(app.page, str(exc), error=True)
-            return
+        return (
+            "SELECT idproducto, codigo, nombre, precioU AS preciou FROM dbo.producto "
+            "WHERE codigo LIKE ? OR nombre LIKE ? ORDER BY nombre",
+            (patron, patron),
+        )
+
+    def buscar_productos(
+        _: Any = None, filas: list[dict[str, Any]] | None = None
+    ) -> None:
+        if filas is None:
+            sql, params = consulta_productos()
+            try:
+                filas = db.fetchall(sql, params)
+            except DatabaseError as exc:
+                snack(app.page, str(exc), error=True)
+                return
         productos_disponibles.clear()
         productos_disponibles.update(
             {str(f["idproducto"]): f for f in filas}
@@ -135,25 +145,31 @@ def construir_vista(app: AppState, cfg: Config) -> ft.Control:
     # ------------------------------------------------------------------
     # Listado de documentos
     # ------------------------------------------------------------------
-    def refrescar_lista(_: Any = None) -> None:
+    def consulta_documentos() -> tuple[str, list[Any]]:
         patron = db.like(buscar_doc.value or "")
         sql = (
             f"SELECT d.{idcol} AS id, d.{fechacol} AS fecha, d.idusu, u.nombre AS usuario, "
             f"d.importe, d.estado FROM dbo.{tabla_cab} d "
             f"INNER JOIN dbo.usuario u ON u.idusu = d.idusu "
-            f"WHERE CAST(d.{idcol} AS varchar(20)) LIKE ? OR u.idusu LIKE ? OR u.nombre LIKE ?"
+            f"WHERE (CAST(d.{idcol} AS varchar(20)) LIKE ? OR u.idusu LIKE ? OR u.nombre LIKE ?)"
         )
         params: list[Any] = [patron, patron, patron]
         if filtro_estado.value and filtro_estado.value != "Todos":
             sql += " AND d.estado = ?"
             params.append(filtro_estado.value)
         sql += f" ORDER BY d.{idcol} DESC"
+        return sql, params
 
-        try:
-            filas = db.fetchall(sql, params)
-        except Exception as exc:
-            snack(app.page, f"No se pudo listar: {exc}", error=True)
-            return
+    def refrescar_lista(
+        _: Any = None, filas: list[dict[str, Any]] | None = None
+    ) -> None:
+        if filas is None:
+            sql, params = consulta_documentos()
+            try:
+                filas = db.fetchall(sql, params)
+            except Exception as exc:
+                snack(app.page, f"No se pudo listar: {exc}", error=True)
+                return
 
         datos = [
             [
@@ -703,12 +719,27 @@ def construir_vista(app: AppState, cfg: Config) -> ft.Control:
     # ------------------------------------------------------------------
     # Composición de la vista
     # ------------------------------------------------------------------
-    refrescar_usuarios()
+    # Usuarios, productos y listado en un único viaje a la base. Antes eran
+    # tres consultas secuenciales (~140 ms cada una desde Bolivia).
+    sql_productos, params_productos = consulta_productos()
+    sql_docs, params_docs = consulta_documentos()
+    try:
+        filas_usuarios, filas_productos, filas_docs = db.fetch_many(
+            [
+                ("SELECT idusu, nombre FROM dbo.usuario ORDER BY nombre", ()),
+                (sql_productos, params_productos),
+                (sql_docs, params_docs),
+            ]
+        )
+    except Exception as exc:  # noqa: BLE001 - la vista debe abrir igual
+        snack(app.page, f"No se pudo cargar el módulo: {exc}", error=True)
+        filas_usuarios, filas_productos, filas_docs = [], [], []
+    refrescar_usuarios(filas_usuarios)
     # En Flet 1.x, Dropdown avisa de la selección con `on_select`.
     # `on_change` no existe en Dropdown y no dispararía el evento.
     producto.on_select = seleccionar_producto
-    buscar_productos()
-    refrescar_lista()
+    buscar_productos(filas=filas_productos)
+    refrescar_lista(filas=filas_docs)
     refrescar_detalle()
     actualizar_botones()
 

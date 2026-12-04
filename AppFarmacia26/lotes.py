@@ -46,22 +46,23 @@ def construir_vista(app: AppState) -> ft.Control:
     costou = campo("Costo unitario", ancho=160, keyboard_type=ft.KeyboardType.NUMBER)
     tabla_lotes = ft.Container()
 
-    def cargar_productos() -> dict[str, str]:
+    def cargar_productos(filas: list[dict[str, Any]] | None = None) -> dict[str, str]:
         try:
-            filas = db.fetchall(
-                "SELECT idproducto, codigo, nombre FROM dbo.producto ORDER BY nombre"
-            )
+            if filas is None:
+                filas = db.fetchall(
+                    "SELECT idproducto, codigo, nombre FROM dbo.producto ORDER BY nombre"
+                )
             return {str(f["idproducto"]): f"{f['codigo']} · {f['nombre']}" for f in filas}
         except Exception:
             return {}
 
-    def refrescar_productos() -> None:
-        opciones = cargar_productos()
+    def refrescar_productos(filas: list[dict[str, Any]] | None = None) -> None:
+        opciones = cargar_productos(filas)
         producto.options = [ft.DropdownOption(key=k, text=v) for k, v in opciones.items()]
 
-    def listar(texto: str = "") -> list[dict[str, Any]]:
+    def consulta_lotes(texto: str = "") -> tuple[str, tuple[str, str, str]]:
         patron = db.like(texto)
-        return db.fetchall(
+        return (
             "SELECT l.idlote, l.idcompra, l.idproducto, p.codigo, p.nombre AS producto, "
             "l.fechac, l.fechav, l.cantidadc, l.stock, l.costou "
             "FROM dbo.lote l INNER JOIN dbo.producto p ON p.idproducto = l.idproducto "
@@ -71,9 +72,16 @@ def construir_vista(app: AppState) -> ft.Control:
             (patron, patron, patron),
         )
 
-    def refrescar_tabla(texto: str = "") -> None:
+    def listar(texto: str = "") -> list[dict[str, Any]]:
+        sql, params = consulta_lotes(texto)
+        return db.fetchall(sql, params)
+
+    def refrescar_tabla(
+        texto: str = "", filas: list[dict[str, Any]] | None = None
+    ) -> None:
         try:
-            filas = listar(texto)
+            if filas is None:
+                filas = listar(texto)
         except Exception as exc:
             snack(app.page, f"No se pudo listar lotes: {exc}", error=True)
             return
@@ -254,8 +262,20 @@ def construir_vista(app: AppState) -> ft.Control:
         spacing=10,
     )
 
-    refrescar_productos()
-    refrescar_tabla()
+    # Productos y lotes en un único viaje a la base.
+    sql_lotes, params_lotes = consulta_lotes()
+    try:
+        filas_productos, filas_lotes = db.fetch_many(
+            [
+                ("SELECT idproducto, codigo, nombre FROM dbo.producto ORDER BY nombre", ()),
+                (sql_lotes, params_lotes),
+            ]
+        )
+    except Exception as exc:  # noqa: BLE001 - la vista debe abrir igual
+        snack(app.page, f"No se pudo cargar lotes: {exc}", error=True)
+        filas_productos, filas_lotes = [], []
+    refrescar_productos(filas_productos)
+    refrescar_tabla(filas=filas_lotes)
 
     return ft.Column(
         [
