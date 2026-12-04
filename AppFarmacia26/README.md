@@ -200,3 +200,26 @@ Blueprint y nunca se guardan en el repositorio.
 > En el plan free el servicio se suspende tras unos minutos de inactividad; la
 > primera petición después de ese periodo tarda en responder mientras arranca.
 > El login inicial es `admin` / `admin`; cámbielo desde **Usuarios**.
+
+## Rendimiento y caché
+
+La app se sirve con uvicorn (ASGI) para poder añadir cabeceras de caché a los
+recursos de Flutter. Medidas aplicadas:
+
+| Medida | Efecto |
+|---|---|
+| `Cache-Control` de 1 hora en `/main.dart.js`, `/canvaskit/*`, `/assets/*` e iconos | El navegador y el CDN de Render reutilizan el motor (~6 MB) en visitas repetidas |
+| `stale-while-revalidate=86400` | Se sirve la copia cacheada mientras se actualiza en segundo plano |
+| `no-cache` solo en el HTML | Las nuevas versiones de la app se ven al recargar |
+| gzip/brotli del servidor y del CDN | `main.dart.js` pasa de 12 MB a ~3 MB |
+| `pandas` con importación diferida | El arranque no carga pandas hasta usar la carga masiva |
+| `compileall` en la imagen Docker | Menos tiempo de importación de módulos |
+| `MALLOC_ARENA_MAX=2` | Menor consumo de memoria en la instancia de 512 MB |
+| Workflow `.github/workflows/keep-alive.yml` | Ping cada 5 minutos para evitar el apagado por inactividad del plan free |
+
+Para cambiar la URL del ping, edita la línea de `curl` en
+`.github/workflows/keep-alive.yml`. El workflow se puede ejecutar a mano desde
+la pestaña **Actions** del repositorio (`workflow_dispatch`).
+
+> Si el tráfico o la latencia lo justifican, el plan **Starter** ($7/mes)
+> elimina el apagado por inactividad y asigna 0.5 CPU en lugar de 0.1 CPU.

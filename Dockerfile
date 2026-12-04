@@ -5,6 +5,7 @@ ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     FLET_FORCE_WEB_SERVER=1 \
+    MALLOC_ARENA_MAX=2 \
     TZ=America/La_Paz
 
 # Driver ODBC 18 de Microsoft para conectarse a SQL Server (somee.com).
@@ -24,6 +25,9 @@ COPY AppFarmacia26/requirements.txt ./requirements.txt
 RUN pip install --upgrade pip && pip install -r requirements.txt
 
 COPY AppFarmacia26/ ./
+
+# Bytecode precompilado: reduce el tiempo de importación en el arranque.
+RUN python -m compileall -q ./
 
 EXPOSE 10000
 

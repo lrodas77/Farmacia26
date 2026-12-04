@@ -80,6 +80,70 @@ def main(page: ft.Page) -> None:
         app.mostrar_login()
 
 
+# ---------------------------------------------------------------------------
+# Servidor web
+# ---------------------------------------------------------------------------
+# Extensiones y carpetas de los recursos estáticos de Flet/Flutter. Se cachean
+# en el navegador y en el CDN de Render para que las visitas siguientes no
+# vuelvan a descargar ~6 MB de motor Flutter.
+_ESTATICOS_EXT = (
+    ".js", ".wasm", ".css", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico",
+    ".json", ".ttf", ".otf", ".woff", ".woff2",
+)
+_ESTATICOS_DIR = ("/canvaskit/", "/assets/", "/icons/")
+
+
+def _es_estatico(ruta: str) -> bool:
+    return ruta.startswith(_ESTATICOS_DIR) or ruta.endswith(_ESTATICOS_EXT)
+
+
+def _servir_web(puerto: int) -> None:
+    """Sirve la app con uvicorn y añade caché a los recursos estáticos."""
+    import uvicorn
+    from starlette.datastructures import MutableHeaders
+
+    asgi = ft.run(main, export_asgi_app=True)
+
+    class CacheEstaticos:
+        """Middleware ASGI mínimo: no bufferiza archivos grandes."""
+
+        def __init__(self, app) -> None:
+            self.app = app
+
+        async def __call__(self, scope, receive, send) -> None:
+            if scope["type"] != "http":
+                await self.app(scope, receive, send)
+                return
+
+            ruta = scope.get("path", "")
+
+            async def enviar(mensaje) -> None:
+                if mensaje["type"] == "http.response.start":
+                    cabeceras = MutableHeaders(scope=mensaje)
+                    if ruta == "/" or ruta.endswith(".html"):
+                        # El HTML debe revalidarse para recibir nuevas versiones.
+                        cabeceras["Cache-Control"] = "no-cache"
+                    elif _es_estatico(ruta):
+                        cabeceras.setdefault(
+                            "Cache-Control",
+                            "public, max-age=3600, stale-while-revalidate=86400",
+                        )
+                await send(mensaje)
+
+            await self.app(scope, receive, enviar)
+
+    asgi.add_middleware(CacheEstaticos)
+    uvicorn.run(
+        asgi,
+        host="0.0.0.0",
+        port=puerto,
+        ws="websockets-sansio",
+        proxy_headers=True,
+        forwarded_allow_ips="*",
+        log_level="info",
+    )
+
+
 def construir_shell(app: AppState) -> ft.Control:
     app.nav_botones.clear()
     botones = []
@@ -176,9 +240,7 @@ if __name__ == "__main__":
         # y sin abrir el navegador automáticamente.
         os.environ["FLET_FORCE_WEB_SERVER"] = "1"
     puerto = int(puerto_render) if puerto_render else (28182 if vista == "web" else 0)
-    ft.run(
-        main,
-        host="0.0.0.0" if vista == "web" else None,
-        port=puerto,
-        view=ft.AppView.WEB_BROWSER if vista == "web" else ft.AppView.FLET_APP,
-    )
+    if vista == "web":
+        _servir_web(puerto)
+    else:
+        ft.run(main, view=ft.AppView.FLET_APP)

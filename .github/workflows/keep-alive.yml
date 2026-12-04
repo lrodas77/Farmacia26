@@ -1,0 +1,26 @@
+name: Mantener despierto el servicio de Render
+
+# El plan free de Render apaga la instancia tras ~15 minutos sin tráfico y el
+# siguiente usuario espera ~50 s. Un ping cada 5 minutos mantiene la app tibia
+# y evita esa espera. Un ping a un archivo estático no crea sesiones de Flet.
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Ping a Farmacia26
+        run: |
+          for intento in 1 2 3; do
+            codigo=$(curl -s -o /dev/null -w "%{http_code}" --max-time 45 https://farmacia26.onrender.com/manifest.json || true)
+            echo "Intento $intento: HTTP $codigo"
+            if [ "$codigo" = "200" ]; then exit 0; fi
+            sleep 10
+          done
+          exit 1

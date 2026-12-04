@@ -12,8 +12,6 @@ import json
 from pathlib import Path
 from typing import Any
 
-import pandas as pd
-
 from database import Database
 
 COLUMNAS = ("CODIGO", "NOMBRE", "STOCK", "PRECIOU", "COMPOSICION", "IDLINEA")
@@ -21,6 +19,10 @@ COLUMNAS = ("CODIGO", "NOMBRE", "STOCK", "PRECIOU", "COMPOSICION", "IDLINEA")
 
 def _texto(valor: Any) -> str | None:
     """Convierte celdas de pandas a texto limpio o None."""
+    # Importación diferida: pandas tarda ~1 s en cargar y solo se necesita
+    # cuando el usuario abre la carga masiva, no al iniciar la aplicación.
+    import pandas as pd
+
     if pd.isna(valor):
         return None
     if hasattr(valor, "item"):
@@ -31,6 +33,8 @@ def _texto(valor: Any) -> str | None:
 
 def leer_productos(ruta: str | Path, hoja: str = "Productos") -> list[dict[str, str | None]]:
     """Lee el archivo seleccionado y devuelve una lista de productos."""
+    import pandas as pd
+
     archivo = Path(ruta)
     if not archivo.is_file():
         raise ValueError(f"No se encontró el archivo: {archivo}")
